@@ -1,0 +1,49 @@
+-- One-time setup. An administrator runs this as ACCOUNTADMIN in a Snowflake worksheet.
+-- The database TPCH_DEMO and the warehouse COMPUTE_WH must already exist. If yours have other names,
+-- replace them throughout. Change MY_USER at the end too.
+--
+-- If you run it again later, deploy again afterwards, because it
+-- removes the Code Bundles and any schedule in TPCH_DEMO. The result tables are kept.
+--
+--   RW_FR   functional role that deploys and runs the project
+--   RO_FR   functional role for analysts: reads the results, and cannot change them
+USE ROLE ACCOUNTADMIN;
+
+CREATE ROLE IF NOT EXISTS RW_FR;
+CREATE ROLE IF NOT EXISTS RO_FR;
+GRANT ROLE RW_FR TO ROLE SYSADMIN;
+GRANT ROLE RO_FR TO ROLE SYSADMIN;
+
+-- Compute
+GRANT USAGE, MONITOR ON WAREHOUSE COMPUTE_WH TO ROLE RW_FR;
+GRANT USAGE, MONITOR ON COMPUTE POOL SYSTEM_COMPUTE_POOL_CPU TO ROLE RW_FR;  -- the notebook needs this
+GRANT USAGE ON WAREHOUSE COMPUTE_WH TO ROLE RO_FR;
+
+-- Source data, Python packages and scheduled runs
+GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE_SAMPLE_DATA TO ROLE RW_FR;
+GRANT DATABASE ROLE SNOWFLAKE.PYPI_REPOSITORY_USER TO ROLE RW_FR;
+GRANT EXECUTE TASK ON ACCOUNT TO ROLE RW_FR;
+
+-- Target schema, in the existing database
+CREATE SCHEMA IF NOT EXISTS TPCH_DEMO.PYSPARK;
+GRANT USAGE ON DATABASE TPCH_DEMO TO ROLE RW_FR;
+GRANT USAGE ON DATABASE TPCH_DEMO TO ROLE RO_FR;
+GRANT USAGE, CREATE TABLE, CREATE STAGE, CREATE CODE BUNDLE, CREATE TASK, CREATE STREAM
+  ON SCHEMA TPCH_DEMO.PYSPARK TO ROLE RW_FR;
+GRANT USAGE ON SCHEMA TPCH_DEMO.PYSPARK TO ROLE RO_FR;
+
+-- Hand over anything an earlier deploy created under another role.
+-- The Code Bundles and tasks are dropped because the next deploy creates them again.
+GRANT OWNERSHIP ON ALL TABLES IN SCHEMA TPCH_DEMO.PYSPARK TO ROLE RW_FR COPY CURRENT GRANTS;
+GRANT OWNERSHIP ON ALL STAGES IN SCHEMA TPCH_DEMO.PYSPARK TO ROLE RW_FR COPY CURRENT GRANTS;
+DROP TASK IF EXISTS TPCH_DEMO.PYSPARK.TPCH_CUSTOMER_REVENUE_TASK;
+DROP TASK IF EXISTS TPCH_DEMO.PYSPARK.TPCH_REVENUE_JOB_TASK;
+DROP CODE BUNDLE IF EXISTS TPCH_DEMO.PYSPARK.TPCH_CUSTOMER_REVENUE;
+DROP CODE BUNDLE IF EXISTS TPCH_DEMO.PYSPARK.TPCH_REVENUE_JOB;
+
+-- FUTURE matters: each run replaces the tables, which drops grants made on them directly.
+GRANT SELECT ON ALL TABLES IN SCHEMA TPCH_DEMO.PYSPARK TO ROLE RO_FR;
+GRANT SELECT ON FUTURE TABLES IN SCHEMA TPCH_DEMO.PYSPARK TO ROLE RO_FR;
+
+-- People. Grant RO_FR to analysts in the same way.
+GRANT ROLE RW_FR TO USER MY_USER;

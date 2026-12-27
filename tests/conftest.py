@@ -1,16 +1,22 @@
 """Local Spark session and a tiny hand-checked TPC-H data set. No Snowflake needed."""
 import os
 import sys
+import types
 from datetime import date
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
+from dotenv import load_dotenv
 from pyspark.sql import SparkSession
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "bundle")]
+sys.path[:0] = [str(ROOT), str(ROOT / "bundle"), str(ROOT / "job")]
+load_dotenv(ROOT / ".env")
+if os.name == "nt" and os.environ.get("HADOOP_HOME"):  # Spark loads hadoop.dll from PATH
+    os.environ["PATH"] = os.path.join(os.environ["HADOOP_HOME"], "bin") + os.pathsep + os.environ["PATH"]
 os.environ["PYSPARK_PYTHON"] = sys.executable  # workers use the same Python
+os.environ.pop("SPARK_HOME", None)  # use the pinned pyspark, not a separate Spark install
 
 
 @pytest.fixture(scope="session")
@@ -81,3 +87,20 @@ def sales(tables):
         tables["NATION"],
         tables["REGION"],
     )
+
+
+@pytest.fixture
+def local_snowflake(spark, tables, monkeypatch):
+    """Source tables in tpch_src, an empty tpch_out, and local Spark in place of Snowpark Connect."""
+    for db in ("tpch_src", "tpch_out"):
+        spark.sql(f"DROP DATABASE IF EXISTS {db} CASCADE")
+        spark.sql(f"CREATE DATABASE {db}")
+    for name, df in tables.items():
+        df.write.saveAsTable(f"tpch_src.{name}")
+
+    fake = types.ModuleType("snowflake.snowpark_connect")
+    fake.init_spark_session = lambda: spark
+    package = types.ModuleType("snowflake")
+    package.snowpark_connect = fake
+    monkeypatch.setitem(sys.modules, "snowflake", package)
+    monkeypatch.setitem(sys.modules, "snowflake.snowpark_connect", fake)

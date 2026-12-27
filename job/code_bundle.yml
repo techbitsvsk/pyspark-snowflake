@@ -1,0 +1,13 @@
+# deploy.py --job fills in the placeholder values before uploading this file.
+bundle:
+  type: spark
+  compute_type: warehouse
+  language: python
+
+  compute_options:
+    runtime_version: '${CLIENT_VERSION}'  # snowpark-connect version
+    language_version: '3.12'
+
+  properties:
+    python_files:
+      - '${VERSION_PATH}/tpch_revenue.py'

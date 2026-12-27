@@ -1,0 +1,10 @@
+# conda env create -f environment.yml
+name: tpch-pyspark
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12  # same as Container Runtime 3
+  - openjdk=17   # same as Container Runtime 3
+  - pip
+  - pip:
+      - -r requirements-dev.txt

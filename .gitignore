@@ -1,12 +1,33 @@
-.venv/
+# Virtual environments
+.venv*/
+venv/
+py312/
+
+# Python
 __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
+*.log
+
+# Local Spark
 spark-warehouse/
 metastore_db/
 derby.log
+artifacts/
+
+# Local settings and secrets (.env.example is committed)
 .env
+.env.*
+!.env.example
 connections.toml
+config.toml
 *.p8
 *.pem
+*.key
+sf_key.*
+sf_prod_key.*
+*token*.txt
+
+# Editor and OS
+.vscode/
 .DS_Store

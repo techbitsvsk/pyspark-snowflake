@@ -1,6 +1,5 @@
 """Runs every code cell of the notebook on local Spark, in place of Snowflake."""
 import sys
-import types
 
 import nbformat
 import pytest
@@ -8,20 +7,7 @@ from conftest import ROOT
 
 
 @pytest.fixture
-def run_notebook(spark, tables, monkeypatch):
-    for db in ("tpch_src", "tpch_out"):
-        spark.sql(f"DROP DATABASE IF EXISTS {db} CASCADE")
-        spark.sql(f"CREATE DATABASE {db}")
-    for name, df in tables.items():
-        df.write.saveAsTable(f"tpch_src.{name}")
-
-    # Stand in for Snowpark Connect, so the notebook gets the local session.
-    fake = types.ModuleType("snowflake.snowpark_connect")
-    fake.init_spark_session = lambda: spark
-    package = types.ModuleType("snowflake")
-    package.snowpark_connect = fake
-    monkeypatch.setitem(sys.modules, "snowflake", package)
-    monkeypatch.setitem(sys.modules, "snowflake.snowpark_connect", fake)
+def run_notebook(local_snowflake, monkeypatch):
     argv = ["notebook", "--source", "tpch_src", "--target", "tpch_out", "--top-n", "1"]
     monkeypatch.setattr(sys, "argv", argv)
 

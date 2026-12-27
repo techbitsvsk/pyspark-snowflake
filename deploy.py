@@ -1,25 +1,42 @@
-"""Deploy and run the TPC-H PySpark notebook on Snowflake, with no UI steps.
+"""Deploy and run the TPC-H PySpark notebook, or its production job, with no UI steps.
 
     python deploy.py --connection my_conn --warehouse MY_WH --dry-run
     python deploy.py --connection my_conn --warehouse MY_WH
     python deploy.py --connection my_conn --warehouse MY_WH --schedule "0 6 * * * Europe/London"
+    python deploy.py --connection prod --job --target TPCH_PROD.PYSPARK
 
 The connection comes from ~/.snowflake/connections.toml, so no credentials live here.
+Defaults can be set in .env (see .env.example).
 """
 import argparse
+import os
 import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
+from typing import NamedTuple
 
-BUNDLE_DIR = Path(__file__).parent / "bundle"
-NOTEBOOK = "tpch_customer_revenue.ipynb"
-MODULE = "tpch_revenue.py"
-BUNDLE_NAME = "TPCH_CUSTOMER_REVENUE"
+ROOT = Path(__file__).parent
 STAGE_NAME = "NOTEBOOK_DEPLOY"
-TASK_NAME = "TPCH_CUSTOMER_REVENUE_TASK"
 OUTPUTS = ("TPCH_TOP_CUSTOMERS", "TPCH_MONTHLY_SEGMENT_REVENUE")
+
+
+class Workload(NamedTuple):
+    bundle: str
+    entrypoint: Path
+    spec: Path
+
+    @property
+    def task(self):
+        return f"{self.bundle}_TASK"
+
+
+MODULE = ROOT / "bundle" / "tpch_revenue.py"  # shared by both
+NOTEBOOK = Workload(
+    "TPCH_CUSTOMER_REVENUE", ROOT / "bundle" / "tpch_customer_revenue.ipynb", ROOT / "bundle" / "code_bundle.yml"
+)
+JOB = Workload("TPCH_REVENUE_JOB", ROOT / "job" / "main.py", ROOT / "job" / "code_bundle.yml")
 
 
 def identifier(value):
@@ -48,17 +65,24 @@ def cron(value):
 
 
 def parse_args(argv=None):
+    env = os.environ.get
+    warehouse = env("SNOWFLAKE_WAREHOUSE") or None
     p = argparse.ArgumentParser(description="Deploy the TPC-H PySpark notebook to Snowflake")
-    p.add_argument("--connection", default="default", help="name in connections.toml")
-    p.add_argument("--warehouse", required=True, type=identifier, help="existing warehouse that runs the queries")
-    p.add_argument("--role", type=identifier, help="defaults to the role on the connection")
-    p.add_argument("--target", default="TPCH_DEMO.PYSPARK", type=two_part_name)
+    p.add_argument("--connection", default=env("SNOWFLAKE_DEFAULT_CONNECTION_NAME") or "default", help="name in connections.toml")
+    p.add_argument(
+        "--warehouse", default=warehouse, required=not warehouse, type=identifier,
+        help="existing warehouse that runs the queries",
+    )
+    p.add_argument("--role", default=env("SNOWFLAKE_ROLE") or "RW_FR", type=identifier, help="role to deploy and run with")
+    p.add_argument("--target", default=env("TPCH_TARGET") or "TPCH_DEMO.PYSPARK", type=two_part_name)
     p.add_argument("--source", default="SNOWFLAKE_SAMPLE_DATA.TPCH_SF1", type=two_part_name)
-    p.add_argument("--compute-pool", default="SYSTEM_COMPUTE_POOL_CPU", type=identifier)
-    p.add_argument("--runtime", default="V3-CPU-PY3.12", type=runtime_label)
+    p.add_argument("--compute-pool", default=env("TPCH_COMPUTE_POOL") or "SYSTEM_COMPUTE_POOL_CPU", type=identifier)
+    p.add_argument("--runtime", default=env("TPCH_RUNTIME") or "V3-CPU-PY3.12", type=runtime_label)
+    p.add_argument("--job", action="store_true", help="deploy the production job, which needs no compute pool")
+    p.add_argument("--client-version", default="1.51.0", type=runtime_label, help="snowpark-connect version for --job")
     p.add_argument("--top-n", default=5, type=int)
     p.add_argument("--schedule", type=cron, help="also create a task on this cron schedule")
-    p.add_argument("--no-create", action="store_true", help="the target database and schema already exist")
+    p.add_argument("--error-integration", type=identifier, help="notification integration to alert when the task fails")
     p.add_argument("--no-run", action="store_true", help="deploy only")
     p.add_argument("--dry-run", action="store_true", help="print the SQL without connecting")
     return p.parse_args(argv)
@@ -79,38 +103,38 @@ class Runner:
         return [dict(zip(columns, row)) for row in self.cur.fetchall()]
 
 
-def render_spec(args):
-    template = Template((BUNDLE_DIR / "code_bundle.yml").read_text())
-    return template.substitute(
-        COMPUTE_POOL=args.compute_pool, WAREHOUSE=args.warehouse, RUNTIME=args.runtime
+def render_spec(args, version_path):
+    workload = JOB if args.job else NOTEBOOK
+    return Template(workload.spec.read_text(encoding="utf-8")).substitute(
+        COMPUTE_POOL=args.compute_pool,
+        WAREHOUSE=args.warehouse,
+        RUNTIME=args.runtime,
+        CLIENT_VERSION=args.client_version,
+        VERSION_PATH=version_path,
     )
 
 
 def deploy(run, args):
-    database, _ = args.target.split(".")
-    bundle = f"{args.target}.{BUNDLE_NAME}"
+    workload = JOB if args.job else NOTEBOOK
+    bundle = f"{args.target}.{workload.bundle}"
     stage = f"{args.target}.{STAGE_NAME}"
-    version_path = f"@{stage}/{BUNDLE_NAME}/{datetime.now(timezone.utc):%Y%m%dT%H%M%S}"
+    version_path = f"@{stage}/{workload.bundle}/{datetime.now(timezone.utc):%Y%m%dT%H%M%S}"
 
-    if args.role:
-        run(f"USE ROLE {args.role}")
+    run(f"USE ROLE {args.role}")
     run(f"USE WAREHOUSE {args.warehouse}")
 
     # Fails early, before anything is created, if the sample data is not available.
     run(f"SELECT COUNT(*) AS REGIONS FROM {args.source}.REGION")
 
-    if not args.no_create:
-        run(f"CREATE DATABASE IF NOT EXISTS {database}")
-        run(f"CREATE SCHEMA IF NOT EXISTS {args.target}")
     run(f"USE SCHEMA {args.target}")
     run(f"CREATE STAGE IF NOT EXISTS {stage}")
 
     # Each deploy gets its own stage folder, so earlier versions stay intact.
     with tempfile.TemporaryDirectory() as tmp:
         files = {
-            NOTEBOOK: (BUNDLE_DIR / NOTEBOOK).read_text(encoding="utf-8"),
-            MODULE: (BUNDLE_DIR / MODULE).read_text(encoding="utf-8"),
-            "code_bundle.yml": render_spec(args),
+            workload.entrypoint.name: workload.entrypoint.read_text(encoding="utf-8"),
+            MODULE.name: MODULE.read_text(encoding="utf-8"),
+            "code_bundle.yml": render_spec(args, version_path),
         }
         for name, content in files.items():
             path = Path(tmp) / name
@@ -118,35 +142,43 @@ def deploy(run, args):
             run(f"PUT 'file://{path.as_posix()}' '{version_path}' AUTO_COMPRESS=FALSE OVERWRITE=TRUE")
 
     existing = {row["name"].upper() for row in run(f"SHOW CODE BUNDLES IN SCHEMA {args.target}")}
-    if BUNDLE_NAME in existing:
+    if workload.bundle in existing:
         run(f"ALTER CODE BUNDLE {bundle} ADD VERSION FROM '{version_path}'")
     else:
         run(f"CREATE CODE BUNDLE {bundle} FROM '{version_path}'")
 
     execute_sql = (
         f"EXECUTE CODE BUNDLE {bundle}\n"
-        f"  ENTRYPOINT = '{NOTEBOOK}'\n"
+        f"  ENTRYPOINT = '{workload.entrypoint.name}'\n"
         f"  ARGUMENTS = ('--source', '{args.source}', '--target', '{args.target}', '--top-n', '{args.top_n}')"
     )
 
     if not args.no_run:
-        run(execute_sql)  # waits for the notebook, and raises if it fails
+        run(execute_sql)  # waits for the run, and raises if it fails
         for table in OUTPUTS:
             for row in run(f"SELECT COUNT(*) AS ROW_COUNT FROM {args.target}.{table}"):
                 print(f"-- {table}: {row['row_count']} rows")
 
     if args.schedule:
-        task = f"{args.target}.{TASK_NAME}"
+        task = f"{args.target}.{workload.task}"
+        alert = f"  ERROR_INTEGRATION = {args.error_integration}\n" if args.error_integration else ""
         run(
             f"CREATE OR REPLACE TASK {task}\n"
             f"  WAREHOUSE = {args.warehouse}\n"
             f"  SCHEDULE = 'USING CRON {args.schedule}'\n"
+            f"  USER_TASK_TIMEOUT_MS = 3600000\n"  # stop a stuck run after an hour
+            f"  TASK_AUTO_RETRY_ATTEMPTS = 1\n"
+            f"  SUSPEND_TASK_AFTER_NUM_FAILURES = 3\n"
+            f"{alert}"
             f"AS\n{execute_sql}"
         )
         run(f"ALTER TASK {task} RESUME")
 
 
 def main():
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).parent / ".env")
     args = parse_args()
     if args.dry_run:
         deploy(Runner(None), args)
@@ -155,7 +187,11 @@ def main():
 
     import snowflake.connector
 
-    with snowflake.connector.connect(connection_name=args.connection) as conn:
+    # Snowflake CLI reads this variable for an encrypted key, but the Python connector does not.
+    passphrase = os.environ.get("PRIVATE_KEY_PASSPHRASE")
+    options = {"private_key_file_pwd": passphrase} if passphrase else {}
+
+    with snowflake.connector.connect(connection_name=args.connection, **options) as conn:
         deploy(Runner(conn), args)
     print("\n-- Done")
 
