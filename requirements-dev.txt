@@ -1,0 +1,7 @@
+# Local tests. Snowpark Connect bundles PySpark 3.5.6, so tests use the same version.
+pyspark==3.5.6
+pytest>=8
+nbformat>=5.10
+
+# deploy.py
+snowflake-connector-python>=3.12

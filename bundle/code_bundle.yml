@@ -1,0 +1,10 @@
+# deploy.py fills in the placeholder values before uploading this file.
+bundle:
+  type: custom
+  compute_type: compute_pool
+  language: python
+
+  compute_options:
+    compute_pool: ${COMPUTE_POOL}
+    query_warehouse: ${WAREHOUSE}
+    runtime_version: '${RUNTIME}'
