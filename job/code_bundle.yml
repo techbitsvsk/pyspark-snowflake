@@ -11,3 +11,5 @@ bundle:
   properties:
     python_files:
       - '${VERSION_PATH}/tpch_revenue.py'
+      - '${VERSION_PATH}/revenue_job.py'
+      - '${VERSION_PATH}/spark_platforms.py'

@@ -4,6 +4,7 @@ Needs apache-airflow-providers-snowflake, and an Airflow connection called "snow
 that sets the account, user, key, role, warehouse, database and schema.
 Deploy the job first with deploy.py --job. This DAG only runs it.
 """
+
 from datetime import datetime, timedelta
 
 from airflow import DAG

@@ -29,6 +29,7 @@ Follow the steps in order. Each block can be copied and pasted. Where there are 
   - [Deploy options](#deploy-options)
   - [Save your settings in `.env`](#save-your-settings-in-env)
   - [Files](#files)
+  - [Run on another platform](#run-on-another-platform)
   - [Run the tests locally](#run-the-tests-locally)
   - [Spark version](#spark-version)
   - [Privileges](#privileges)
@@ -462,17 +463,57 @@ bundle/
   tpch_revenue.py               the PySpark transformations it imports
   code_bundle.yml               compute pool, warehouse and runtime
 job/
-  main.py                       the production job
+  main.py                       starts the production job on the chosen platform
+  revenue_job.py                RevenueJob: read, transform, check, publish
+  spark_platforms.py            creates the Spark session: local or Snowflake
   code_bundle.yml               warehouse job settings
 sql/setup_roles.sql             one-time setup of the RW_FR and RO_FR roles
 sql/setup_prod.sql              production access and service user
 orchestration/                  optional Airflow DAG and file trigger
 tests/                          local tests, no Snowflake account needed
 deploy.py                       upload, create or update, run, schedule
+run_local.py                    runs the job on local Spark with sample data
+pyproject.toml                  test and code style settings
 .env.example                    template for .env, your local settings
 environment.yml                 conda environment with Python 3.12 and Java 17
 requirements-dev.txt            pinned packages for the tests and deploy.py
 ```
+
+## Run on another platform
+
+The same job runs on local Spark or Snowflake. Only the session differs, and `--platform` picks it. The default is `snowflake`.
+
+After installing the packages in [Run the tests locally](#run-the-tests-locally), run the job on your machine with a few sample rows:
+
+```bash
+python run_local.py
+```
+
+**To add a platform,** for example Databricks:
+
+1. Add a class to [job/spark_platforms.py](job/spark_platforms.py):
+
+   ```python
+   class DatabricksPlatform(SparkPlatform):
+       """Databricks, using the session of the running job."""
+
+       name = "databricks"
+
+       def create_session(self) -> SparkSession:
+           """Return the session that Databricks provides.
+
+           Returns:
+               The active session.
+           """
+           from pyspark.sql import SparkSession
+
+           return SparkSession.builder.getOrCreate()
+   ```
+
+2. Add the class to `PLATFORMS` in the same file.
+3. Run `job/main.py` there with `--platform databricks`, your `--source` and your `--target`. `bundle/tpch_revenue.py` must be on the Python path.
+
+The job and calculations don't change, as long as they use only the DataFrame API. The Databricks class is an example and has not been tested there.
 
 ## Run the tests locally
 
@@ -506,6 +547,15 @@ This installs Python and Java for you. On Windows you still need the Hadoop file
 conda env create -f environment.yml
 conda activate tpch-pyspark
 python -m pytest
+```
+
+**Check the code style**
+
+Ruff checks PEP 8, Google-style docstrings, type hints and formatting. The rules are in `pyproject.toml`.
+
+```bash
+ruff check .
+ruff format --check .
 ```
 
 Local Spark is not Snowflake, and some functions behave differently. Do one real run after changing the transformations.

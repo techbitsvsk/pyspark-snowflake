@@ -1,13 +1,16 @@
 """Runs every code cell of the notebook on local Spark, in place of Snowflake."""
+
 import sys
 
 import nbformat
 import pytest
-from conftest import ROOT
+
+from run_local import ROOT
 
 
 @pytest.fixture
-def run_notebook(local_snowflake, monkeypatch):
+def run_notebook(sample_tables, fake_snowpark_connect, monkeypatch):
+    """Function that runs the notebook with the sample tables."""
     argv = ["notebook", "--source", "tpch_src", "--target", "tpch_out", "--top-n", "1"]
     monkeypatch.setattr(sys, "argv", argv)
 
